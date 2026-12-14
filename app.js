@@ -166,6 +166,7 @@
   let ink = new Set();
   let starterInk = new Set();
   let connected = new Set();
+  let pendingConnection = [];
   let resources = [];
   let score = 0;
   let round = 1;
@@ -181,6 +182,7 @@
   let actionDrag = null;
   let actionsMoved = false;
   let turnOverlayTimer = null;
+  let resultTimer = null;
   let turnOverlayToken = 0;
 
   const pointers = new Map();
@@ -689,7 +691,7 @@ function inBounds(x, y) {
     }
 
     starterInk = active.size ? active : target;
-    for (const k of starterInk) ink.add(k);
+    for (const k of starterInk) addInkCell(k);
   }
 
 function splashPoint(cx, cy, minDistance, maxDistance) {
@@ -841,7 +843,7 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
     }
 
     pruneSmallIslands(splashInk, CONFIG.splash.minIslandArea);
-    for (const k of splashInk) ink.add(k);
+    for (const k of splashInk) addInkCell(k);
 
     refreshConnected();
     updateResources();
@@ -1062,27 +1064,37 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
     if (acquiredNow.length) showAcquiredFeedback(acquiredNow);
   }
 
+  function addInkCell(k) {
+    if (ink.has(k)) return false;
+    ink.add(k);
+    pendingConnection.push(k);
+    return true;
+  }
+
+  // Ink is additive. Only newly painted cells can bridge an old loose component.
+  // Retain the original four-neighbor rule and the original refresh timing.
   function refreshConnected() {
     const queue = [];
-    const active = new Set();
-
-    // Connectivity originates from the starter puddle itself, not an invisible point.
-    for (const k of starterInk) {
-      if (!ink.has(k)) continue;
-      active.add(k);
+    function activate(k) {
+      if (!ink.has(k) || connected.has(k)) return;
+      connected.add(k);
       queue.push(k);
     }
-
-    for (let i = 0; i < queue.length; i++) {
-      const p = parseKey(queue[i]);
-      for (const [dx,dy] of neighbors) {
-        const nk = key(p.x + dx, p.y + dy);
-        if (active.has(nk) || !ink.has(nk)) continue;
-        active.add(nk);
-        queue.push(nk);
+    if (connected.size === 0) {
+      for (const k of starterInk) activate(k);
+    }
+    for (const k of pendingConnection) {
+      if (connected.has(k)) continue;
+      const p = parseKey(k);
+      if (neighbors.some(([dx, dy]) => connected.has(key(p.x + dx, p.y + dy)))) {
+        activate(k);
       }
     }
-    connected = active;
+    for (let i = 0; i < queue.length; i++) {
+      const p = parseKey(queue[i]);
+      for (const [dx,dy] of neighbors) activate(key(p.x + dx, p.y + dy));
+    }
+    pendingConnection.length = 0;
   }
 
   function activeBrushRadius() {
@@ -1101,7 +1113,7 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
         const k = key(x,y);
         if (ink.has(k)) continue;
         if (spent >= maxSpend) return spent;
-        ink.add(k);
+        addInkCell(k);
         spent++;
       }
     }
@@ -1167,7 +1179,11 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
       updateHud();
       updateActionAvailability();
       render();
-      setTimeout(showResult, 220);
+      if (resultTimer !== null) clearTimeout(resultTimer);
+      resultTimer = setTimeout(() => {
+        resultTimer = null;
+        if (gameOver) showResult();
+      }, 220);
       return;
     }
 
@@ -1188,7 +1204,7 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
   }
 
   function selectPen(next) {
-    if (gameOver || phase !== 'brush') return;
+    if (!canAcceptBoardInput() || phase !== 'brush') return;
     penSize = next;
     updateActionAvailability();
     updateHud();
@@ -1575,6 +1591,9 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
     ink = new Set();
     starterInk = new Set();
     connected = new Set();
+    pendingConnection = [];
+    if (resultTimer !== null) clearTimeout(resultTimer);
+    resultTimer = null;
     resources = createResources();
     score = 0;
     round = 1;
@@ -1585,6 +1604,8 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
     pendingSplash = null;
     gesture = null;
     pointers.clear();
+    actionDrag = null;
+    actionsEl.classList.remove('dragging');
     gameOver = false;
     feedback = null;
     if (feedbackTimer) clearTimeout(feedbackTimer);
@@ -1621,9 +1642,13 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
     };
   }
 
+  function canAcceptBoardInput() {
+    return !gameOver && startScreen.hidden && turnOverlay.hidden && result.hidden && distributionPanel.hidden;
+  }
+
   actionsEl.addEventListener('pointerdown', event => {
   if (event.target.closest('.action')) return;
-  if (gameOver || phase !== 'brush') return;
+  if (!canAcceptBoardInput() || phase !== 'brush' || actionDrag) return;
   if (event.pointerType === 'mouse' && event.button !== 0) return;
 
   const rect = actionsEl.getBoundingClientRect();
@@ -1665,7 +1690,8 @@ actionsEl.addEventListener('lostpointercapture', event => {
 });
 
   canvas.addEventListener('pointerdown', event => {
-    if (gameOver || !distributionPanel.hidden) return;
+    if (!canAcceptBoardInput()) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
     canvas.setPointerCapture(event.pointerId);
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
 
@@ -1690,7 +1716,7 @@ actionsEl.addEventListener('lostpointercapture', event => {
   });
 
   canvas.addEventListener('pointermove', event => {
-    if (!pointers.has(event.pointerId)) return;
+    if (!pointers.has(event.pointerId) || !canAcceptBoardInput()) return;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
 
     if (pointers.size === 2 && gesture) {
@@ -1722,29 +1748,39 @@ actionsEl.addEventListener('lostpointercapture', event => {
   });
 
   function endPointer(event) {
+    if (!pointers.has(event.pointerId)) return;
     const wasPendingSplash = pendingSplash && pendingSplash.pointerId === event.pointerId;
     const shouldFinishStroke = drawing && drawing.pointerId === event.pointerId;
+    const wasGesture = !!gesture;
+    const accept = canAcceptBoardInput();
     pointers.delete(event.pointerId);
 
-    if (wasPendingSplash && !gesture && pointers.size === 0) {
-      const p = pointerToCell(event);
+    if (wasPendingSplash) {
+      const moved = Math.hypot(event.clientX - pendingSplash.clientX, event.clientY - pendingSplash.clientY);
       pendingSplash = null;
-      splashAt(p.x, p.y);
-    } else if (wasPendingSplash) {
-      pendingSplash = null;
+      if (accept && !wasGesture && pointers.size === 0 && moved <= TAP_MOVE_PX) {
+        const p = pointerToCell(event);
+        splashAt(p.x, p.y);
+      }
     }
+    // Some touch devices report the last movement only with pointerup.
+    if (shouldFinishStroke && !wasGesture) {
+      if (accept && phase === 'brush') extendBrush(pointerToCell(event));
+      finishStroke();
+    }
+    if (pointers.size < 2) gesture = null;
+  }
 
-    if (shouldFinishStroke && !gesture) finishStroke();
+  function cancelBoardPointer(event) {
+    if (!pointers.delete(event.pointerId)) return;
+    if (pendingSplash?.pointerId === event.pointerId) pendingSplash = null;
+    if (drawing?.pointerId === event.pointerId) finishStroke();
     if (pointers.size < 2) gesture = null;
   }
 
   canvas.addEventListener('pointerup', endPointer);
-  canvas.addEventListener('pointercancel', event => {
-    pointers.delete(event.pointerId);
-    pendingSplash = null;
-    if (drawing && drawing.pointerId === event.pointerId) finishStroke();
-    if (pointers.size < 2) gesture = null;
-  });
+  canvas.addEventListener('pointercancel', cancelBoardPointer);
+  canvas.addEventListener('lostpointercapture', cancelBoardPointer);
 
   splashBtn.addEventListener('click', () => {
     if (!gameOver && phase === 'splash') {
@@ -1754,11 +1790,12 @@ actionsEl.addEventListener('lostpointercapture', event => {
   thinBtn.addEventListener('click', () => selectPen('thin'));
   wideBtn.addEventListener('click', () => selectPen('wide'));
   startBtn.addEventListener('click', () => {
+    if (startScreen.hidden) return;
     startScreen.hidden = true;
+    showRoundIntro();
     requestAnimationFrame(() => {
       resizeCanvas();
       render();
-      showRoundIntro();
     });
   });
   newBtn.addEventListener('click', () => { reset(false); showRoundIntro(); });
