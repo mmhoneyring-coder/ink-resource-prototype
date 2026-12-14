@@ -115,6 +115,8 @@
 
   const canvas = document.getElementById('board');
   const ctx = canvas.getContext('2d');
+  const inkLayer = document.createElement('canvas');
+  const inkLayerCtx = inkLayer.getContext('2d');
   const boardWrap = document.getElementById('boardWrap');
   const appShell = document.querySelector('.app-shell');
   const playAreaEl = document.querySelector('.play-area');
@@ -167,6 +169,10 @@
   let starterInk = new Set();
   let connected = new Set();
   let pendingConnection = [];
+  let inkPaintQueue = [];
+  let inkLayerDirty = true;
+  let inkLayerView = '';
+  let renderDpr = 1;
   let resources = [];
   let score = 0;
   let round = 1;
@@ -1068,6 +1074,7 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
     if (ink.has(k)) return false;
     ink.add(k);
     pendingConnection.push(k);
+    inkPaintQueue.push(k);
     return true;
   }
 
@@ -1095,6 +1102,7 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
       for (const [dx,dy] of neighbors) activate(key(p.x + dx, p.y + dy));
     }
     pendingConnection.length = 0;
+    if (queue.length) inkLayerDirty = true;
   }
 
   function activeBrushRadius() {
@@ -1269,6 +1277,7 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
     fitPlayAreaToViewport();
     const rect = boardWrap.getBoundingClientRect();
     const dpr = Math.min(2, window.devicePixelRatio || 1);
+    renderDpr = dpr;
     canvas.width = Math.max(1, Math.round(rect.width * dpr));
     canvas.height = Math.max(1, Math.round(rect.height * dpr));
     ctx.setTransform(dpr,0,0,dpr,0,0);
@@ -1508,6 +1517,45 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
     ctx.restore();
   }
 
+  // Cache the ink at the exact display resolution/transform. Keep the original
+  // cell geometry, colors and insertion order; only skip redundant drawing.
+  function paintInkCell(k, m) {
+    const p = parseKey(k);
+    inkLayerCtx.fillStyle = connected.has(k) ? '#1f2927' : '#525755';
+    inkLayerCtx.fillRect(
+      Math.floor(p.x * m.sx),
+      Math.floor(p.y * m.sy),
+      Math.ceil(m.sx + .5),
+      Math.ceil(m.sy + .5)
+    );
+  }
+
+  function renderInkLayer(m) {
+    const view = [canvas.width, canvas.height, renderDpr, m.sx, m.sy,
+      camera.tx, camera.ty, camera.zoom].join('|');
+    if (view !== inkLayerView || inkLayerDirty) {
+      if (inkLayer.width !== canvas.width) inkLayer.width = canvas.width;
+      if (inkLayer.height !== canvas.height) inkLayer.height = canvas.height;
+      inkLayerCtx.setTransform(1,0,0,1,0,0);
+      inkLayerCtx.clearRect(0,0,inkLayer.width,inkLayer.height);
+      inkLayerCtx.setTransform(renderDpr,0,0,renderDpr,0,0);
+      inkLayerCtx.translate(camera.tx, camera.ty);
+      inkLayerCtx.scale(camera.zoom, camera.zoom);
+      for (const k of ink) paintInkCell(k, m);
+      inkLayerView = view;
+      inkLayerDirty = false;
+    } else {
+      for (const k of inkPaintQueue) paintInkCell(k, m);
+    }
+    inkPaintQueue.length = 0;
+
+    // Copy device pixels directly, without resampling the cached layer.
+    ctx.save();
+    ctx.setTransform(1,0,0,1,0,0);
+    ctx.drawImage(inkLayer,0,0);
+    ctx.restore();
+  }
+
   function render() {
     const m = boardMetrics();
     ctx.clearRect(0,0,m.w,m.h);
@@ -1520,16 +1568,7 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
 
     renderBands(m);
 
-    for (const k of ink) {
-      const p = parseKey(k);
-      ctx.fillStyle = connected.has(k) ? '#1f2927' : '#525755';
-      ctx.fillRect(
-        Math.floor(p.x * m.sx),
-        Math.floor(p.y * m.sy),
-        Math.ceil(m.sx + .5),
-        Math.ceil(m.sy + .5)
-      );
-    }
+    renderInkLayer(m);
 
     for (const resource of resources) renderCoin(resource, m);
 
@@ -1592,6 +1631,8 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
     starterInk = new Set();
     connected = new Set();
     pendingConnection = [];
+    inkPaintQueue = [];
+    inkLayerDirty = true;
     if (resultTimer !== null) clearTimeout(resultTimer);
     resultTimer = null;
     resources = createResources();
