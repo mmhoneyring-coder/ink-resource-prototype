@@ -7,14 +7,14 @@ function runRegression(source) {
   const check=(condition,message)=>{if(!condition)throw new Error(message);};
   new Function(source);
   const counts={paint:0,clear:0,copy:0};
-  const bounds={left:0,top:0,width:420,height:870,right:420,bottom:870};
+  const bounds={left:0,top:0,width:420,height:780,right:420,bottom:780};
   function context(overrides={}) {return new Proxy(overrides,{get(o,k){return k in o?o[k]:(()=>{});}});}
   const cacheCtx=context({fillRect(){counts.paint++;},clearRect(){counts.clear++;}});
   const mainCtx=context({drawImage(){counts.copy++;}});
   function element(id) {
     const listeners=new Map();
     return {id,hidden:true,style:{},classList:{add(){},remove(){},toggle(){}},
-      width:420,height:870,clientWidth:420,clientHeight:870,
+      width:420,height:780,clientWidth:420,clientHeight:780,
       addEventListener(name,fn){listeners.set(name,fn);},
       emit(name,event){listeners.get(name)?.(event);},
       setAttribute(){},focus(){},setPointerCapture(){},getBoundingClientRect(){return bounds;},
@@ -35,7 +35,7 @@ function runRegression(source) {
       resources = []; score = 0; round = 1; phase = 'brush'; penSize = 'thin';
       brushRemaining = CONFIG.brushAreaPerTurn; drawing = null; pendingSplash = null;
       pointers.clear(); gesture = null; gameOver = false; feedback = null;
-      camera.tx = 0; camera.ty = 0; camera.zoom = 1; canvas.width = 420; canvas.height = 870;
+      camera.tx = 0; camera.ty = 0; camera.zoom = 1; canvas.width = 420; canvas.height = 780;
       for (const k of seeds) addInkCell(k);
       refreshConnected();
     },
@@ -97,6 +97,7 @@ function runRegression(source) {
   api.init(["3,3"]);api.paint();expect(12,5,8,"reset invalidation");
 
   const c=api.config, home=api.anchor();
+  check(c.cols===420 && c.rows===780 && c.rows/3===260,"fixed board dimensions and equal thirds");
   for(let seed=0;seed<2000;seed++){
     const a=api.generate(seed);
     check(a.length===14&&new Set(a.map(r=>r.value)).size===14,"resource count/unique scores "+seed);
