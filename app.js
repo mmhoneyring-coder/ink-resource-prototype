@@ -3,7 +3,7 @@
 
   const GRID_SCALE = 2;
   const BOARD_WIDTH = 420;
-  const BOARD_HEIGHT = 870;
+  const BOARD_HEIGHT = 780;
 
   const CONFIG = {
     cols: BOARD_WIDTH,
@@ -869,6 +869,7 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
     const anchor = starterAnchor();
     let x = CONFIG.cols / 2;
     let y = (bandLo + bandHi) / 2;
+    let placed = false;
 
     for (let tries = 0; tries < 360; tries++) {
       x = rand(margin, Math.max(margin + 1, CONFIG.cols - margin));
@@ -877,8 +878,12 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
       const overlaps = list.some(r =>
         Math.hypot(x - r.x, y - r.y) < radius + r.radius + CONFIG.resources.minGap
       );
-      if (!tooCloseStarter && !overlaps) break;
+      if (!tooCloseStarter && !overlaps) {
+        placed = true;
+        break;
+      }
     }
+    if (!placed) return null;
 
     return {
       id, x, y, band, value, radius, sizeName: size.name,
@@ -953,9 +958,27 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
       const values = shuffled(scorePlans[name].values);
       const sizes = shuffled(CONFIG.resources.sizeDecks[name]);
 
-      for (let i = 0; i < values.length; i++) {
-        list.push(placeResource(list, band, values[i], sizes[i], id++));
+      // Keep scores, size assignments and separation rules fixed. If a
+      // placement gets boxed in, retry the entire band rather than returning
+      // the last (invalid) candidate.
+      let placedBand = null;
+      for (let attempt = 0; attempt < 64; attempt++) {
+        const candidates = list.slice();
+        const group = [];
+        for (let i = 0; i < values.length; i++) {
+          const resource = placeResource(candidates, band, values[i], sizes[i], id + i);
+          if (!resource) break;
+          candidates.push(resource);
+          group.push(resource);
+        }
+        if (group.length === values.length) {
+          placedBand = group;
+          break;
+        }
       }
+      if (!placedBand) throw new Error(`Unable to place resources in band ${name}`);
+      list.push(...placedBand);
+      id += placedBand.length;
     }
 
     for (let band = 0; band < 3; band++) {
