@@ -9,7 +9,7 @@
     cols: BOARD_WIDTH,
     rows: BOARD_HEIGHT,
     rounds: 4,
-    brushAreaPerTurn: 650 * GRID_SCALE * GRID_SCALE,
+    brushAreaPerTurn: 850 * GRID_SCALE * GRID_SCALE,
     starterPuddle: { radius: 84 * GRID_SCALE },
     brushRadii: { thin: 3 * GRID_SCALE, wide: 6 * GRID_SCALE },
     scoreRevealCoverage: 0.30,
@@ -29,6 +29,8 @@
       farSpread: 84 * GRID_SCALE,
       aimDrift: [0, 0],
       minIslandArea: 12 * GRID_SCALE * GRID_SCALE,
+      maxIslandOverlap: .40, // share of a candidate's visible area already covered by this splash
+      placementAttempts: 8,
       targetArea: [2200 * GRID_SCALE * GRID_SCALE, 2400 * GRID_SCALE * GRID_SCALE],
       radialDirections: [2, 3],
       radialJitter: 1.0,
@@ -97,7 +99,10 @@
   const BAND_NAMES = ['upper', 'middle', 'lower'];
   const BAND_LABELS = ['上層', '中層', '下層'];
   const BAND_BASELINES = [225, 130, 65];
-  const neighbors = [[1,0],[-1,0],[0,1],[0,-1]];
+  // Preserve the established starter and splash morphology. Gameplay contact
+  // includes corners, since a diagonal touch is visible on the scaled canvas.
+  const shapeNeighbors = [[1,0],[-1,0],[0,1],[0,-1]];
+  const neighbors = [...shapeNeighbors,[1,1],[1,-1],[-1,1],[-1,-1]];
   const TAU = Math.PI * 2;
   const TAP_MOVE_PX = 5;
   const EPS = 0.01;
@@ -116,7 +121,12 @@
   const canvas = document.getElementById('board');
   const ctx = canvas.getContext('2d');
   const inkLayer = document.createElement('canvas');
+  // Draw at one pixel per board cell. Only the finished layers are scaled.
+  inkLayer.width = CONFIG.cols;
+  inkLayer.height = CONFIG.rows;
   const inkLayerCtx = inkLayer.getContext('2d');
+  const resourceTile = document.createElement('canvas');
+  const resourceTileCtx = resourceTile.getContext('2d');
   const boardWrap = document.getElementById('boardWrap');
   const appShell = document.querySelector('.app-shell');
   const playAreaEl = document.querySelector('.play-area');
@@ -160,7 +170,10 @@
   const highScoreList = document.getElementById('highScoreList');
   const turnOverlay = document.getElementById('turnOverlay');
   const turnOverlayText = document.getElementById('turnOverlayText');
-  const HIGH_SCORE_KEY = 'inkResource.bestRuns.v1';
+  // New rules have a separate leaderboard. Never overwrite the old GitHub
+  // (inkResource.bestRuns.v1) or recovered Drive (inkResourceRecoveryBest3) keys.
+  const RULE_VERSION = 'splash-abd-starter-b-preview-1';
+  const HIGH_SCORE_KEY = `inkResource.bestRuns.${RULE_VERSION}`;
   const HIGH_SCORE_LIMIT = 3;
 
   let seed = randomSeed();
@@ -171,8 +184,6 @@
   let pendingConnection = [];
   let inkPaintQueue = [];
   let inkLayerDirty = true;
-  let inkLayerView = '';
-  let renderDpr = 1;
   let resources = [];
   let score = 0;
   let round = 1;
@@ -198,11 +209,20 @@
     return (Math.random() * 0xffffffff) >>> 0;
   }
 
+  function compareHighScores(a, b) {
+    return b.score - a.score || b.owned - a.owned || a.date.localeCompare(b.date);
+  }
+
   function readHighScores() {
     try {
       const parsed = JSON.parse(localStorage.getItem(HIGH_SCORE_KEY) || '[]');
       return Array.isArray(parsed)
-        ? parsed.filter(entry => entry && Number.isFinite(Number(entry.score))).slice(0, HIGH_SCORE_LIMIT)
+        ? parsed.filter(entry => entry && entry.ruleVersion === RULE_VERSION
+          && Number.isInteger(entry.score) && entry.score >= 0
+          && Number.isInteger(entry.owned) && entry.owned >= 0 && entry.owned <= 14
+          && Number.isInteger(entry.seed) && entry.seed >= 0 && entry.seed <= 0xffffffff
+          && typeof entry.date === 'string' && Number.isFinite(Date.parse(entry.date)))
+          .sort(compareHighScores).slice(0, HIGH_SCORE_LIMIT)
         : [];
     } catch (_) {
       return [];
@@ -291,14 +311,12 @@
       score: Number(score) || 0,
       owned: resources.filter(resource => resource.owned).length,
       date: new Date().toISOString(),
+      seed: seed >>> 0,
+      ruleVersion: RULE_VERSION,
     };
     const list = readHighScores();
     list.push(record);
-    list.sort((a, b) =>
-      Number(b.score) - Number(a.score) ||
-      Number(b.owned || 0) - Number(a.owned || 0) ||
-      String(a.date || '').localeCompare(String(b.date || ''))
-    );
+    list.sort(compareHighScores);
     writeHighScores(list.slice(0, HIGH_SCORE_LIMIT));
     renderHighScores();
   }
@@ -573,131 +591,44 @@ function inBounds(x, y) {
     }
   }
 
+  const poolRand=(r,a,b)=>a+(b-a)*r();
+function comparisonPool(kind,seed,scaleY=1){const r=sampleRng(seed),m=new Uint8Array(420*780),cx=210+poolRand(r,-12,12),cy=783+poolRand(r,0,5);const sources=[];const add=(x,y,sx,sy,v,p=2)=>sources.push([x,y,sx,sy,v,p]);
+if(kind===0){add(cx,cy,poolRand(r,112,134),poolRand(r,29,39),1,3.2);add(cx-poolRand(r,54,75),cy+2,poolRand(r,48,72),poolRand(r,17,25),.26);add(cx+poolRand(r,60,80),cy+4,poolRand(r,45,68),poolRand(r,15,24),.22);}
+else if(kind===1){const side=r()<.5?-1:1;add(cx-side*28,cy-3,poolRand(r,75,94),poolRand(r,36,49),1,2.8);add(cx+side*43,cy+3,poolRand(r,78,105),poolRand(r,15,22),.85,3.2);add(cx+side*94,cy+5,poolRand(r,42,54),poolRand(r,10,15),.50);add(cx-side*71,cy-14,poolRand(r,25,36),poolRand(r,14,22),.22);}
+else if(kind===2){add(cx,cy+4,poolRand(r,112,134),poolRand(r,25,35),.85,3);for(let i=0;i<3;i++){add(cx+(i-1)*poolRand(r,50,66)+poolRand(r,-14,14),cy-poolRand(r,10,26),poolRand(r,29,43),poolRand(r,14,24),poolRand(r,.38,.62));}}
+else if(kind===3){ // B2: broad flattened tongue with a low tapered end
+ const side=r()<.5?-1:1;
+ add(cx-side*42,cy-3,poolRand(r,77,95),poolRand(r,29,38),1,3.0);
+ add(cx+side*30,cy+3,poolRand(r,88,108),poolRand(r,18,23),.85,2.7);
+ add(cx+side*112,cy+5,poolRand(r,45,58),poolRand(r,10,16),.58,2.2);
+ add(cx-side*87,cy+1,poolRand(r,23,34),poolRand(r,13,18),.22);
+ }else{ // C2: two unequal bodies joined by a shallow neck
+ const side=r()<.5?-1:1;
+ add(cx,cy+5,poolRand(r,108,126),poolRand(r,18,26),.84,3.1);
+ add(cx-side*46,cy-poolRand(r,9,16),poolRand(r,45,60),poolRand(r,23,31),.83,2.4);
+ add(cx+side*58,cy-poolRand(r,4,13),poolRand(r,36,54),poolRand(r,16,27),poolRand(r,.60,.80),2.4);
+ }
+ const horizontal=sources.map(([a,b,sx,sy,v,p])=>Float64Array.from({length:420},(_,x)=>v*Math.exp(-(Math.abs((x+.5-a)/sx)**p))));
+const vertical=sources.map(([a,b,sx,sy])=>Float64Array.from({length:120},(_,y)=>Math.exp(-(((780+(y-119.5)/scaleY-b)/sy)**2))));
+for(let y=0;y<120;y++)for(let x=0;x<420;x++){let f=0;for(let i=0;i<sources.length;i++)f+=horizontal[i][x]*vertical[i][y];if(f>=.49)m[(y+780-120)*420+x]=1;}return m;}
+
   function createStarterPuddle() {
-    const target = new Set();
-    const radius = CONFIG.starterPuddle.radius;
-    const edge = CONFIG.rows - 1;
-    const cx = starterAnchor().x + rand(-2.5 * GRID_SCALE, 2.5 * GRID_SCALE);
-
-    // Build a full 2D ink mass first. The visible top contour is only a result
-    // of cropping that mass at the bottom of the board; it is not generated as
-    // a height profile or a row of hills.
-    const bodies = [
-      {
-        x: cx + radius * rand(-.26, -.10),
-        radius: radius * rand(.44, .50),
-        depth: rand(.45, .58),
-      },
-      {
-        x: cx + radius * rand(-.02, .14),
-        radius: radius * rand(.43, .49),
-        depth: rand(.47, .60),
-      },
-      {
-        x: cx + radius * rand(.20, .36),
-        radius: radius * rand(.32, .42),
-        depth: rand(.50, .65),
-      },
-    ];
-
-    for (const body of bodies) {
-      body.y = edge + body.radius * body.depth;
-      addDisk(body.x, body.y, body.radius, target);
+    const localSeed=Math.floor(rng()*4294967296);
+    let low=.45, high=2.4, pixels;
+    for(let i=0;i<9;i++){
+      const mid=(low+high)/2;
+      pixels=comparisonPool(1,localSeed,mid);
+      let area=0;for(const cell of pixels)area+=cell;
+      if(area<6000)low=mid;else high=mid;
     }
-
-    // Broad perimeter lobes belong to the mass itself rather than sitting on a
-    // flat baseline. Their size and spacing vary independently.
-    const lobeCount = randInt(4, 7);
-    for (let i = 0; i < lobeCount; i++) {
-      const body = bodies[randInt(0, bodies.length - 1)];
-      const angle = rand(205, 335) * Math.PI / 180;
-      const lobeRadius = radius * rand(.035, .085);
-      const distance = body.radius + lobeRadius * rand(-.16, .22);
-      addDisk(
-        body.x + Math.cos(angle) * distance,
-        body.y + Math.sin(angle) * distance,
-        lobeRadius,
-        target
-      );
-    }
-
-    // A few short fluid projections add necks and rounded tips. They grow from
-    // the 2D mass itself, not from a horizontal top edge.
-    const armCount = randInt(3, 6);
-    for (let i = 0; i < armCount; i++) {
-      const body = bodies[randInt(0, bodies.length - 1)];
-      const angle = rand(205, 335) * Math.PI / 180;
-      const ux = Math.cos(angle);
-      const uy = Math.sin(angle);
-      const rootDistance = body.radius * rand(.70, .86);
-      const length = radius * rand(.06, .18);
-      const startRadius = radius * rand(.015, .035);
-      const endRadius = radius * rand(.035, .070);
-      const x0 = body.x + ux * rootDistance;
-      const y0 = body.y + uy * rootDistance;
-      const x1 = x0 + ux * length;
-      const y1 = y0 + uy * length;
-
-      addTaperedCellStroke(x0, y0, x1, y1, startRadius, endRadius, target);
-      addDisk(x1, y1, endRadius * rand(.95, 1.15), target);
-    }
-
-    // Find the real outside contour of the mass and cut only valleys that are
-    // open to that exterior. This avoids internal holes and avoids inventing a
-    // separate top-edge profile.
-    function starterTopAt(sampleX, window = 2 * GRID_SCALE) {
-      const left = Math.max(0, Math.floor(sampleX - window));
-      const right = Math.min(CONFIG.cols - 1, Math.ceil(sampleX + window));
-      for (let y = 0; y <= edge; y++) {
-        for (let x = left; x <= right; x++) {
-          if (target.has(key(x, y))) return y;
-        }
-      }
-      return null;
-    }
-
-    const valleyCount = randInt(2, 4);
-    for (let i = 0; i < valleyCount; i++) {
-      let x = cx;
-      let top = null;
-      for (let tries = 0; tries < 30; tries++) {
-        x = Math.round(cx + radius * rand(-.55, .55));
-        top = starterTopAt(x);
-        if (top !== null && top < edge - 5 * GRID_SCALE) break;
-      }
-      if (top === null) continue;
-
-      const valleyRadius = radius * rand(.035, .070);
-      carveDisk(
-        x,
-        top + valleyRadius * rand(.15, .35),
-        valleyRadius,
-        target
-      );
-    }
-
-    // Only the mass connected to the board bottom is gameplay START. If a cut
-    // detaches a small cap, it is discarded instead of becoming a loose droplet.
-    const queue = [];
-    const active = new Set();
-    for (const k of target) {
-      const p = parseKey(k);
-      if (p.y < CONFIG.rows - 2) continue;
-      active.add(k);
-      queue.push(k);
-    }
-    for (let i = 0; i < queue.length; i++) {
-      const p = parseKey(queue[i]);
-      for (const [dx, dy] of neighbors) {
-        const nk = key(p.x + dx, p.y + dy);
-        if (active.has(nk) || !target.has(nk)) continue;
-        active.add(nk);
-        queue.push(nk);
+    pixels=comparisonPool(1,localSeed,(low+high)/2);
+    starterInk=new Set();
+    for(let y=CONFIG.rows-120;y<CONFIG.rows;y++){
+      for(let x=0;x<CONFIG.cols;x++){
+        if(pixels[y*CONFIG.cols+x]) starterInk.add(key(x,y));
       }
     }
-
-    starterInk = active.size ? active : target;
-    for (const k of starterInk) addInkCell(k);
+    for(const cell of starterInk)addInkCell(cell);
   }
 
 function splashPoint(cx, cy, minDistance, maxDistance) {
@@ -746,7 +677,7 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
         component.push(current);
         if (ink.has(current)) touchesExistingInk = true;
         const p = parseKey(current);
-        for (const [dx, dy] of neighbors) {
+        for (const [dx, dy] of shapeNeighbors) {
           const next = key(p.x + dx, p.y + dy);
           if (ink.has(next)) touchesExistingInk = true;
           if (!target.has(next) || visited.has(next)) continue;
@@ -760,95 +691,162 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
     }
   }
 
+  // Keep the shape and spread rules; retry excessive overlap using actual cells,
+  // rather than the approximate radius-distance penalty in the recovered version.
+  // Do not compensate for clipping at the board edge or for previous turns' ink.
+  function placeSplashIsland(target, impact, radius, kind, samplePoint, firstPoint) {
+    let best = null;
+    let bestOverlap = Infinity;
+    for (let attempt = 0; attempt < CONFIG.splash.placementAttempts; attempt++) {
+      const p = attempt === 0 ? firstPoint : samplePoint();
+      const flow = Math.atan2(p.y - impact.y, p.x - impact.x) || rand(0, TAU);
+      const cells = new Set();
+      addShapeFirstSplashIsland(p.x, p.y, radius, flow, kind, cells);
+      // A wholly clipped original candidate stays clipped. A retry must not
+      // replace a visible candidate with an invisible one to evade overlap.
+      if (!cells.size) {
+        if (attempt === 0) return;
+        continue;
+      }
+      let overlap = 0;
+      for (const k of cells) if (target.has(k)) overlap++;
+      const ratio = overlap / cells.size;
+      if (ratio < bestOverlap) {
+        best = cells;
+        bestOverlap = ratio;
+      }
+      if (ratio <= CONFIG.splash.maxIslandOverlap) break;
+    }
+    // Bounded retries: if no candidate meets the threshold, keep the best one.
+    if (best) for (const k of best) target.add(k);
+  }
+
+  // Independent binary masks for the A, B and D comparison samples.
+  const SAMPLE_W=420, SAMPLE_H=420, SAMPLE_C=210, SAMPLE_TARGET=9200;
+function sampleRng(seed){let t=seed>>>0;return()=>{t=(t+0x6D2B79F5)>>>0;let n=t;n=Math.imul(n^n>>>15,n|1);n^=n+Math.imul(n^n>>>7,n|61);return((n^n>>>14)>>>0)/4294967296}}
+function makeShapes(kind,seed){
+ const r=sampleRng(seed),v=(a,b)=>a+(b-a)*r(),sg=()=>r()<.5?-1:1;
+ const gauss=()=>Math.sqrt(-2*Math.log(Math.max(.000001,r())))*Math.cos(TAU*r());
+ const dir=v(0,TAU),cos=Math.cos(dir),sin=Math.sin(dir),shapes=[];
+ function drop(x,y,major,minor,angle,rough=0.1){
+   shapes.push({x:x*cos-y*sin,y:x*sin+y*cos,a:major,b:minor,angle:angle+dir,rough,p:[v(0,TAU),v(0,TAU),v(0,TAU)],bend:v(-.12,.12)});
+ }
+ function mass(x,y,size,ratio=1,angle=0,n=3){
+   drop(x,y,size,size*ratio,angle,.085);
+   for(let i=0;i<n;i++){
+     const a=i*TAU/n+v(-.55,.55),q=v(.48,.95),ox=Math.cos(a)*size*q,oy=Math.sin(a)*size*ratio*q;
+     const xx=x+ox*Math.cos(angle)-oy*Math.sin(angle),yy=y+ox*Math.sin(angle)+oy*Math.cos(angle);
+     const s=size*v(.23,.48);
+     drop(xx,yy,s,s*v(.65,1.08),a+angle+v(-.5,.5),.085);
+   }
+ }
+ function small(x,y,s,a=0){drop(x,y,s,s*v(.59,1),a+v(-.65,.65),v(.04,.13))}
+ function spray(x,y,n,dir0,spread,dmin,dmax,smin,smax){
+   for(let i=0;i<n;i++){
+     const a=dir0+v(-spread,spread),d=v(dmin,dmax),s=smin+(smax-smin)*Math.pow(r(),2.1);
+     small(x+Math.cos(a)*d,y+Math.sin(a)*d,s,a);
+   }
+ }
+ if(kind===0){
+   const x=v(9,38),y=v(-18,15);
+   mass(x,y,v(31,37),v(.75,1.08),v(-.5,.5),5);
+   const d=v(52,74),ang=v(-1.5,.7);
+   mass(x+Math.cos(ang)*d,y+Math.sin(ang)*d,v(10,17),v(.7,1),ang,2);
+   spray(x,y,14,v(-.6,.6),1.55,55,142,2.2,14);
+   spray(x,y,10,Math.PI+v(-.7,.7),1.6,52,121,2,10.5);
+ }else if(kind===1){
+   const x=v(-30,17),y=sg()*v(12,51),d=v(50,78),a=v(-.65,.65);
+   mass(x,y,v(24,30),v(.78,1.06),v(-1,1),4);
+   mass(x+Math.cos(a)*d,y+Math.sin(a)*d,v(23,29),v(.65,1.08),a+v(-.7,.7),3);
+   if(r()<.8)mass(x+v(-28,32),y+sg()*v(50,74),v(12,20),v(.8,1),v(-1,1),2);
+   spray(x,y,16,v(-.3,.7),2.2,45,140,2,11);
+   spray(x,y,7,Math.PI,1.3,43,115,2,8);
+ }else if(kind===2){
+   const off=v(7,30),cy=v(-14,14);
+   mass(off,cy,v(29,38),v(.57,.83),v(-.3,.3),4);
+   for(let i=0;i<4;i++){
+     const x=off+v(39,103),y=cy+v(-65,65),s=v(9,21);
+     mass(x,y,s,v(.58,.92),v(-.7,.7),2);
+   }
+   spray(off,cy,17,0,1.25,56,122,2,10);
+   spray(off,cy,5,Math.PI,1.1,48,88,2,7);
+ }else if(kind===3){
+   const cy=sg()*v(8,40),cx=v(-15,30);
+   mass(cx,cy,v(20,26),v(.8,1.05),v(-1,1),3);
+   for(let i=0;i<7;i++){
+     const a=v(-2.3,2.5),d=v(40,106),s=v(10,21);
+     mass(cx+Math.cos(a)*d,cy+Math.sin(a)*d,s,v(.68,1),a+v(-.6,.6),r()<.55?2:1);
+   }
+   spray(cx,cy,32,0,2.7,38,148,1.5,8.8);
+   spray(cx,cy,9,Math.PI,1.1,40,123,1.5,6);
+ }else if(kind===4){
+   const x=v(-42,-20),y=v(-40,0),x2=v(43,81),y2=y+v(20,62);
+   mass(x,y,v(25,32),v(.68,1.04),v(-.8,.8),4);
+   mass(x2,y2,v(20,26),v(.69,1),v(-.8,.8),3);
+   mass(x2+v(12,38),y2-v(25,55),v(9,17),v(.7,1),v(-1,1),2);
+   spray(x,y,11,Math.PI+v(-.8,.8),1.75,34,83,1.8,10);
+   spray(x2,y2,12,v(-1,1),2,32,78,1.8,10.5);
+   for(let i=0;i<4;i++)small(v(x+26,x2-26),v(y-16,y2+16),v(2,6),dir);
+ }else{
+   const x=v(-20,26),y=sg()*v(3,38),a=v(-.5,.5);
+   drop(x,y,v(28,36),v(19,28),a,.035);
+   drop(x+v(20,39),y+v(-23,-9),v(18,24),v(14,20),a+v(-.8,.5),.045);
+   drop(x+v(-28,-14),y+v(11,29),v(18,26),v(14,20),a+v(-.6,.6),.05);
+   drop(x+v(6,28),y+v(17,34),v(15,23),v(12,18),a+v(-.5,.5),.06);
+   if(r()<.7)drop(x-v(12,38),y-v(15,28),v(11,18),v(9,15),a,.04);
+   const b0=v(-1.3,.6),dist=v(62,87);
+   mass(x+Math.cos(b0)*dist,y+Math.sin(b0)*dist,v(12,17),v(.72,1),b0,1);
+   spray(x,y,13,b0,1.4,53,124,2,10);
+   spray(x,y,6,b0+Math.PI,1.3,51,110,2,7);
+ }
+ return shapes;
+}
+function raster(shapes,scale){
+ const f=new Float32Array(SAMPLE_W*SAMPLE_H);
+ let xmin=Infinity,xmax=-Infinity,ymin=Infinity,ymax=-Infinity;
+ for(const s of shapes){const r=Math.max(s.a,s.b)*1.27*scale;xmin=Math.min(xmin,s.x*scale-r);xmax=Math.max(xmax,s.x*scale+r);ymin=Math.min(ymin,s.y*scale-r);ymax=Math.max(ymax,s.y*scale+r)}
+ const sx=Math.min(1,(SAMPLE_W-16)/(xmax-xmin)),sy=Math.min(1,(SAMPLE_H-16)/(ymax-ymin));
+ const ox=Math.max(-SAMPLE_C+8-xmin*sx,Math.min(0,SAMPLE_C-8-xmax*sx)),oy=Math.max(-SAMPLE_C+8-ymin*sy,Math.min(0,SAMPLE_C-8-ymax*sy));
+ for(const s of shapes){
+   const x=SAMPLE_C+s.x*scale*sx+ox,y=SAMPLE_C+s.y*scale*sy+oy,a=s.a*scale,b=s.b*scale;
+   const co=Math.cos(s.angle),si=Math.sin(s.angle),radius=Math.max(a,b)*1.65;
+   for(let j=Math.max(0,Math.floor(y-radius));j<Math.min(SAMPLE_H,Math.ceil(y+radius));j++){
+     for(let i=Math.max(0,Math.floor(x-radius));i<Math.min(SAMPLE_W,Math.ceil(x+radius));i++){
+       const dx=(i+.5-x),dy=(j+.5-y),u=(dx*co+dy*si)/a,v=(-dx*si+dy*co)/b;
+       const t=Math.atan2(v,u),q=1+s.rough*(.67*Math.sin(3*t+s.p[0])+.33*Math.sin(5*t+s.p[1])+.16*Math.sin(7*t+s.p[2]))+s.bend*Math.cos(t);
+       const d=(u*u+v*v)/(q*q);
+       if(d<2.72)f[j*SAMPLE_W+i]+=Math.exp(2.9*(1-d));
+     }
+   }
+ }
+ const mask=new Uint8Array(SAMPLE_W*SAMPLE_H);let count=0,edge=0;
+ for(let p=0;p<f.length;p++)if(f[p]>=1){mask[p]=1;count++;if(p%SAMPLE_W<2||p%SAMPLE_W>=SAMPLE_W-2||p<2*SAMPLE_W||p>=(SAMPLE_H-2)*SAMPLE_W)edge++}
+ return {mask,count,edge};
+}
+function generateSample(kind,seed){
+ const shapes=makeShapes(kind,seed);let scale=1,m=raster(shapes,scale);
+ for(let i=0;i<6&&Math.abs(m.count-SAMPLE_TARGET)>18;i++){scale*=Math.sqrt(SAMPLE_TARGET/m.count);m=raster(shapes,scale)}
+ return m;
+}
+
+  function generateSplashInk(cx, cy) {
+    const kind = [0, 1, 3][randInt(0, 2)];
+    const sample = generateSample(kind, Math.floor(rng() * 4294967296));
+    const cells = new Set();
+    for (let y=0; y<SAMPLE_H; y++) {
+      for (let x=0; x<SAMPLE_W; x++) {
+        if (!sample.mask[y*SAMPLE_W+x]) continue;
+        const px = Math.floor(cx) + x - SAMPLE_C;
+        const py = Math.floor(cy) + y - SAMPLE_C;
+        if (px>=0 && px<CONFIG.cols && py>=0 && py<CONFIG.rows) cells.add(key(px,py));
+      }
+    }
+    return cells;
+  }
+
   function splashAt(cx, cy) {
     if (gameOver || phase !== 'splash') return;
-
-    const splashInk = new Set();
-    const core = randInt(...CONFIG.splash.coreCount);
-    const medium = randInt(...CONFIG.splash.mediumCount);
-    const targetArea = rand(...CONFIG.splash.targetArea);
-    const impact = { x: cx, y: cy };
-    const directions = createSplashDirections();
-
-    // Large and medium islands take predictable shares of the budget. Their
-    // counts vary from 2-4, so the derived radii naturally shrink as count rises.
-    const coreShare = .58;
-    const mediumShare = .27;
-    const idealCoreRadius = Math.sqrt((targetArea * coreShare / core) / Math.PI);
-    const idealMediumRadius = Math.sqrt((targetArea * mediumShare / medium) / Math.PI);
-
-    for (let i = 0; i < core; i++) {
-      const p = splashPointBiased(
-        impact.x,
-        impact.y,
-        i === 0 ? 0 : 10 * GRID_SCALE,
-        i === 0 ? 12 * GRID_SCALE : CONFIG.splash.spread,
-        directions,
-        CONFIG.splash.radialBias.core
-      );
-      const flow = Math.atan2(p.y - impact.y, p.x - impact.x) || rand(0, TAU);
-      const radius = clamp(
-        idealCoreRadius * rand(.94, 1.06),
-        ...CONFIG.splash.coreRadius
-      );
-      addShapeFirstSplashIsland(
-        p.x,
-        p.y,
-        radius,
-        flow,
-        'core',
-        splashInk
-      );
-    }
-
-    for (let i = 0; i < medium; i++) {
-      const p = splashPointBiased(
-        impact.x,
-        impact.y,
-        16 * GRID_SCALE,
-        CONFIG.splash.spread,
-        directions,
-        CONFIG.splash.radialBias.medium
-      );
-      const flow = Math.atan2(p.y - impact.y, p.x - impact.x) || rand(0, TAU);
-      const radius = clamp(
-        idealMediumRadius * rand(.92, 1.08),
-        ...CONFIG.splash.mediumRadius
-      );
-      addShapeFirstSplashIsland(
-        p.x,
-        p.y,
-        radius,
-        flow,
-        'medium',
-        splashInk
-      );
-    }
-
-    const [minDroplets, maxDroplets] = CONFIG.splash.dropletCount;
-    let droplets = 0;
-    while (droplets < maxDroplets && (droplets < minDroplets || splashInk.size < targetArea)) {
-      const p = splashPointBiased(
-        impact.x,
-        impact.y,
-        26 * GRID_SCALE,
-        CONFIG.splash.farSpread,
-        directions,
-        CONFIG.splash.radialBias.droplet
-      );
-      const flow = Math.atan2(p.y - impact.y, p.x - impact.x) || rand(0, TAU);
-      addShapeFirstSplashIsland(
-        p.x,
-        p.y,
-        rand(...CONFIG.splash.dropletRadius),
-        flow,
-        'droplet',
-        splashInk
-      );
-      droplets += 1;
-    }
-
-    pruneSmallIslands(splashInk, CONFIG.splash.minIslandArea);
+    const splashInk = generateSplashInk(cx, cy);
     for (const k of splashInk) addInkCell(k);
 
     refreshConnected();
@@ -1102,7 +1100,7 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
   }
 
   // Ink is additive. Only newly painted cells can bridge an old loose component.
-  // Retain the original four-neighbor rule and the original refresh timing.
+  // Eight-neighbor gameplay contact; retain the original refresh timing.
   function refreshConnected() {
     const queue = [];
     function activate(k) {
@@ -1300,7 +1298,6 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
     fitPlayAreaToViewport();
     const rect = boardWrap.getBoundingClientRect();
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    renderDpr = dpr;
     canvas.width = Math.max(1, Math.round(rect.width * dpr));
     canvas.height = Math.max(1, Math.round(rect.height * dpr));
     ctx.setTransform(dpr,0,0,dpr,0,0);
@@ -1461,7 +1458,7 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
       ctx.arc(0,0,radius,0,TAU);
       ctx.fill();
       ctx.fillStyle = COLORS.acquiredDark;
-      ctx.font = `850 ${clamp(radius * .65, 11 / camera.zoom, 22 / camera.zoom)}px system-ui`;
+      ctx.font = `800 ${clamp(radius * .65, 11 / camera.zoom, 22 / camera.zoom)}px system-ui`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(String(resource.value),0,.5 / camera.zoom);
@@ -1482,16 +1479,23 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
     const minY = Math.max(0, Math.floor(resource.y - resource.radius));
     const maxY = Math.min(CONFIG.rows - 1, Math.ceil(resource.y + resource.radius));
 
-    ctx.fillStyle = resource.isTreasure ? COLORS.partialTreasure : COLORS.partial;
+    // Keep a transparent border for sampling a partially revealed resource.
+    const tileW = maxX - minX + 3;
+    const tileH = maxY - minY + 3;
+    if (resourceTile.width < tileW) resourceTile.width = tileW;
+    if (resourceTile.height < tileH) resourceTile.height = tileH;
+    resourceTileCtx.clearRect(0, 0, resourceTile.width, resourceTile.height);
+    resourceTileCtx.fillStyle = resource.isTreasure ? COLORS.partialTreasure : COLORS.partial;
     for (let yy = minY; yy <= maxY; yy++) {
       for (let xx = minX; xx <= maxX; xx++) {
         const dx = xx - resource.x;
         const dy = yy - resource.y;
-        if (dx * dx + dy * dy > r2) continue;
-        if (!ink.has(key(xx,yy))) continue;
-        ctx.fillRect(xx * m.sx, yy * m.sy, Math.ceil(m.sx + .5), Math.ceil(m.sy + .5));
+        if (dx * dx + dy * dy > r2 || !ink.has(key(xx,yy))) continue;
+        resourceTileCtx.fillRect(xx - minX + 1, yy - minY + 1, 1, 1);
       }
     }
+    ctx.drawImage(resourceTile, 0, 0, tileW, tileH,
+      (minX - 1) * m.sx, (minY - 1) * m.sy, tileW * m.sx, tileH * m.sy);
 
     if (resource.scoreKnown) {
       const text = String(resource.value);
@@ -1499,7 +1503,7 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
       const lift = .8 / camera.zoom;
       ctx.save();
       ctx.translate(x,y);
-      ctx.font = `850 ${clamp(radius * .56, 11 / camera.zoom, 20 / camera.zoom)}px system-ui`;
+      ctx.font = `800 ${clamp(radius * .56, 11 / camera.zoom, 20 / camera.zoom)}px system-ui`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.globalAlpha = .34;
@@ -1540,43 +1544,24 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
     ctx.restore();
   }
 
-  // Cache the ink at the exact display resolution/transform. Keep the original
-  // cell geometry, colors and insertion order; only skip redundant drawing.
-  function paintInkCell(k, m) {
-    const p = parseKey(k);
+  function paintInkCell(k) {
+    const {x, y} = parseKey(k);
     inkLayerCtx.fillStyle = connected.has(k) ? '#1f2927' : '#525755';
-    inkLayerCtx.fillRect(
-      Math.floor(p.x * m.sx),
-      Math.floor(p.y * m.sy),
-      Math.ceil(m.sx + .5),
-      Math.ceil(m.sy + .5)
-    );
+    inkLayerCtx.fillRect(x, y, 1, 1);
   }
 
   function renderInkLayer(m) {
-    const view = [canvas.width, canvas.height, renderDpr, m.sx, m.sy,
-      camera.tx, camera.ty, camera.zoom].join('|');
-    if (view !== inkLayerView || inkLayerDirty) {
-      if (inkLayer.width !== canvas.width) inkLayer.width = canvas.width;
-      if (inkLayer.height !== canvas.height) inkLayer.height = canvas.height;
-      inkLayerCtx.setTransform(1,0,0,1,0,0);
-      inkLayerCtx.clearRect(0,0,inkLayer.width,inkLayer.height);
-      inkLayerCtx.setTransform(renderDpr,0,0,renderDpr,0,0);
-      inkLayerCtx.translate(camera.tx, camera.ty);
-      inkLayerCtx.scale(camera.zoom, camera.zoom);
-      for (const k of ink) paintInkCell(k, m);
-      inkLayerView = view;
+    // Repaint when existing ink changes color, or the board is reset.
+    if (inkLayerDirty) {
+      inkLayerCtx.clearRect(0, 0, inkLayer.width, inkLayer.height);
+      for (const k of ink) paintInkCell(k);
       inkLayerDirty = false;
     } else {
-      for (const k of inkPaintQueue) paintInkCell(k, m);
+      for (const k of inkPaintQueue) paintInkCell(k);
     }
     inkPaintQueue.length = 0;
-
-    // Copy device pixels directly, without resampling the cached layer.
-    ctx.save();
-    ctx.setTransform(1,0,0,1,0,0);
-    ctx.drawImage(inkLayer,0,0);
-    ctx.restore();
+    // The main context already has the pixel ratio, pan and zoom applied.
+    ctx.drawImage(inkLayer, 0, 0, m.worldW, m.worldH);
   }
 
   function render() {
@@ -1591,6 +1576,8 @@ function splashPoint(cx, cy, minDistance, maxDistance) {
 
     renderBands(m);
 
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'low';
     renderInkLayer(m);
 
     for (const resource of resources) renderCoin(resource, m);
